@@ -13,6 +13,9 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.StringReader
 import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class GrowMintRepository(private val context: Context) {
 
@@ -638,7 +641,7 @@ class GrowMintRepository(private val context: Context) {
             }
             put("debts", debtArray)
 
-            // Goals
+            // Goals (including contributions & completion/celebration state)
             val goalArray = JSONArray()
             profile.goals.forEach { g ->
                 goalArray.put(JSONObject().apply {
@@ -649,6 +652,24 @@ class GrowMintRepository(private val context: Context) {
                     put("targetDate", g.targetDate)
                     put("envelopeType", g.envelopeType.name)
                     put("category", g.category)
+                    put("isCompleted", g.isCompleted)
+                    put("hasShownCelebration", g.hasShownCelebration)
+                    put("completedAtMillis", g.completedAtMillis ?: -1L)
+                    put("createdAtMillis", g.createdAtMillis)
+                    val contribArray = JSONArray()
+                    g.contributions.forEach { c ->
+                        contribArray.put(JSONObject().apply {
+                            put("id", c.id)
+                            put("goalId", c.goalId)
+                            put("amount", c.amount)
+                            put("isWithdrawal", c.isWithdrawal)
+                            put("timestamp", c.timestamp)
+                            put("dateLabel", c.dateLabel)
+                            put("note", c.note)
+                            if (c.sourceTransferId != null) put("sourceTransferId", c.sourceTransferId)
+                        })
+                    }
+                    put("contributions", contribArray)
                 })
             }
             put("goals", goalArray)
@@ -662,6 +683,16 @@ class GrowMintRepository(private val context: Context) {
                 })
             }
             put("splitRules", splitArray)
+
+            // Optional Goal Split Assignments (% of Savings Portion)
+            val goalSplitArray = JSONArray()
+            profile.goalSplitAllocations.forEach { gs ->
+                goalSplitArray.put(JSONObject().apply {
+                    put("goalId", gs.goalId)
+                    put("percentageOfSavings", gs.percentageOfSavings)
+                })
+            }
+            put("goalSplitAllocations", goalSplitArray)
         }
         prefs.edit().putString("user_profile_json", json.toString()).apply()
     }
@@ -706,17 +737,48 @@ class GrowMintRepository(private val context: Context) {
             if (goalArr != null) {
                 for (i in 0 until goalArr.length()) {
                     val item = goalArr.getJSONObject(i)
+                    val goalId = item.optString("id", java.util.UUID.randomUUID().toString())
                     val envTypeStr = item.optString("envelopeType", EnvelopeType.SAVINGS.name)
                     val envType = try { EnvelopeType.valueOf(envTypeStr) } catch (e: Exception) { EnvelopeType.SAVINGS }
-                    goalList.add(GoalItem(
-                        id = item.optString("id", java.util.UUID.randomUUID().toString()),
-                        name = item.optString("name", "Goal"),
-                        targetAmount = item.optDouble("targetAmount", 0.0),
-                        currentAmount = item.optDouble("currentAmount", 0.0),
-                        targetDate = item.optString("targetDate", "2027"),
-                        envelopeType = envType,
-                        category = item.optString("category", "Custom")
-                    ))
+                    val targetAmt = item.optDouble("targetAmount", 0.0)
+                    val currentAmt = item.optDouble("currentAmount", 0.0)
+                    val contribArr = item.optJSONArray("contributions")
+                    val contribs = mutableListOf<GoalContribution>()
+                    if (contribArr != null) {
+                        for (j in 0 until contribArr.length()) {
+                            val cObj = contribArr.getJSONObject(j)
+                            contribs.add(
+                                GoalContribution(
+                                    id = cObj.optString("id", java.util.UUID.randomUUID().toString()),
+                                    goalId = cObj.optString("goalId", goalId),
+                                    amount = cObj.optDouble("amount", 0.0),
+                                    isWithdrawal = cObj.optBoolean("isWithdrawal", false),
+                                    timestamp = cObj.optLong("timestamp", System.currentTimeMillis()),
+                                    dateLabel = cObj.optString("dateLabel", ""),
+                                    note = cObj.optString("note", ""),
+                                    sourceTransferId = cObj.optString("sourceTransferId", "").ifBlank { null }
+                                )
+                            )
+                        }
+                    }
+                    val completedAtRaw = item.optLong("completedAtMillis", -1L)
+                    val isDone = item.optBoolean("isCompleted", targetAmt > 0.0 && currentAmt >= targetAmt)
+                    goalList.add(
+                        GoalItem(
+                            id = goalId,
+                            name = item.optString("name", "Goal"),
+                            targetAmount = targetAmt,
+                            currentAmount = currentAmt,
+                            targetDate = item.optString("targetDate", ""),
+                            envelopeType = envType,
+                            category = item.optString("category", "Custom"),
+                            contributions = contribs,
+                            isCompleted = isDone,
+                            hasShownCelebration = item.optBoolean("hasShownCelebration", false),
+                            completedAtMillis = if (completedAtRaw > 0L) completedAtRaw else null,
+                            createdAtMillis = item.optLong("createdAtMillis", System.currentTimeMillis())
+                        )
+                    )
                 }
             }
 
@@ -727,6 +789,19 @@ class GrowMintRepository(private val context: Context) {
                     val item = splitArr.getJSONObject(i)
                     val envType = try { EnvelopeType.valueOf(item.getString("envelopeType")) } catch (e: Exception) { EnvelopeType.NEEDS }
                     splitList.add(SplitEnvelopeRule(envType, item.getInt("percentage")))
+                }
+            }
+
+            val goalSplitList = mutableListOf<GoalSplitAllocation>()
+            val goalSplitArr = json.optJSONArray("goalSplitAllocations")
+            if (goalSplitArr != null) {
+                for (i in 0 until goalSplitArr.length()) {
+                    val item = goalSplitArr.getJSONObject(i)
+                    val gId = item.optString("goalId", "")
+                    val pct = item.optInt("percentageOfSavings", 0)
+                    if (gId.isNotBlank() && pct > 0) {
+                        goalSplitList.add(GoalSplitAllocation(goalId = gId, percentageOfSavings = pct))
+                    }
                 }
             }
 
@@ -792,7 +867,8 @@ class GrowMintRepository(private val context: Context) {
                     SplitEnvelopeRule(EnvelopeType.FUN, 30),
                     SplitEnvelopeRule(EnvelopeType.SAVINGS, 10),
                     SplitEnvelopeRule(EnvelopeType.INVESTMENTS, 10)
-                )
+                ),
+                goalSplitAllocations = goalSplitList
             )
         } catch (e: Exception) {
             UserProfile()
@@ -841,13 +917,63 @@ class GrowMintRepository(private val context: Context) {
         _envelopes.value = currentEnvelopes
         saveEnvelopes(currentEnvelopes)
 
-        // Update overall balance
-        val updatedProfile = profile.copy(currentBalance = profile.currentBalance + incomeAmount)
+        // Record transfer
+        val transferId = java.util.UUID.randomUUID().toString()
+
+        // Optional Future Goals tracking allocation from savings portion (no real money moved)
+        val goalAllocs = FinancialCalculator.computeGoalSplitAllocations(
+            incomeAmount = incomeAmount,
+            effectiveRules = effectiveRules,
+            goalSplitAllocations = profile.goalSplitAllocations,
+            goals = profile.goals
+        )
+        val todayLabel = SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date())
+        val updatedGoals = if (goalAllocs.isEmpty()) {
+            profile.goals
+        } else {
+            val allocById = goalAllocs.associate { it.first.id to it.second }
+            profile.goals.map { g ->
+                val addAmt = allocById[g.id]
+                if (addAmt != null && addAmt > 0.0) {
+                    val newCurrent = g.currentAmount + addAmt
+                    val reached = g.targetAmount > 0.0 && newCurrent >= g.targetAmount
+                    val entry = GoalContribution(
+                        goalId = g.id,
+                        amount = addAmt,
+                        isWithdrawal = false,
+                        dateLabel = todayLabel,
+                        note = "Auto-Split: ${note.ifBlank { "Income Deposit" }}",
+                        sourceTransferId = transferId
+                    )
+                    g.copy(
+                        currentAmount = newCurrent,
+                        contributions = listOf(entry) + g.contributions,
+                        isCompleted = reached,
+                        completedAtMillis = if (reached && g.completedAtMillis == null) System.currentTimeMillis() else g.completedAtMillis
+                    )
+                } else g
+            }
+        }
+
+        // Update overall balance and optional goal tracking
+        val updatedProfile = profile.copy(
+            currentBalance = profile.currentBalance + incomeAmount,
+            goals = updatedGoals
+        )
         updateProfile(updatedProfile)
 
-        // Record transfer
+        val goalBreakdownNote = if (goalAllocs.isNotEmpty()) {
+            val parts = goalAllocs.joinToString(", ") { (g, amt) ->
+                "${g.name}: ${CurrenciesAndCountries.format(amt, profile.currencyCode)}"
+            }
+            "$note (Goals: $parts)"
+        } else {
+            note
+        }
+
         val record = TransferRecord(
-            description = note,
+            id = transferId,
+            description = goalBreakdownNote,
             totalAmount = incomeAmount,
             envelopeAllocations = allocations,
             isUndoable = true
@@ -883,9 +1009,31 @@ class GrowMintRepository(private val context: Context) {
         _envelopes.value = currentEnvelopes
         saveEnvelopes(currentEnvelopes)
 
-        // Revert profile balance
+        // Revert any goal tracking contributions linked to this transfer
         val profile = _userProfile.value
-        updateProfile(profile.copy(currentBalance = maxOf(0.0, profile.currentBalance - lastUndoable.totalAmount)))
+        val revertedGoals = profile.goals.map { g ->
+            val linked = g.contributions.filter { it.sourceTransferId == lastUndoable.id }
+            if (linked.isEmpty()) {
+                g
+            } else {
+                val deltaToRevert = linked.sumOf { if (it.isWithdrawal) -it.amount else it.amount }
+                val newCurrent = maxOf(0.0, g.currentAmount - deltaToRevert)
+                val reached = g.targetAmount > 0.0 && newCurrent >= g.targetAmount
+                g.copy(
+                    currentAmount = newCurrent,
+                    contributions = g.contributions.filterNot { it.sourceTransferId == lastUndoable.id },
+                    isCompleted = reached
+                )
+            }
+        }
+
+        // Revert profile balance and goal tracking
+        updateProfile(
+            profile.copy(
+                currentBalance = maxOf(0.0, profile.currentBalance - lastUndoable.totalAmount),
+                goals = revertedGoals
+            )
+        )
 
         // Mark not undoable
         val itemIndex = history.indexOf(lastUndoable)
@@ -1583,21 +1731,175 @@ class GrowMintRepository(private val context: Context) {
     }
 
     fun addGoalItem(goal: GoalItem) {
+        if (goal.name.isBlank() || goal.targetAmount <= 0.0) return
         val p = _userProfile.value
-        updateProfile(p.copy(goals = p.goals + goal))
+        val safeCurrent = maxOf(0.0, goal.currentAmount)
+        val reached = safeCurrent >= goal.targetAmount
+        val todayLabel = SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date())
+        val initialContribs = if (safeCurrent > 0.0 && goal.contributions.isEmpty()) {
+            listOf(
+                GoalContribution(
+                    goalId = goal.id,
+                    amount = safeCurrent,
+                    isWithdrawal = false,
+                    dateLabel = todayLabel,
+                    note = "Starting balance"
+                )
+            )
+        } else {
+            goal.contributions
+        }
+        val normalizedGoal = goal.copy(
+            name = goal.name.trim(),
+            currentAmount = safeCurrent,
+            targetDate = goal.targetDate.trim(),
+            contributions = initialContribs,
+            isCompleted = reached,
+            completedAtMillis = if (reached) (goal.completedAtMillis ?: System.currentTimeMillis()) else null
+        )
+        updateProfile(p.copy(goals = p.goals + normalizedGoal))
+    }
+
+    fun editGoalItem(updatedGoal: GoalItem) {
+        if (updatedGoal.name.isBlank() || updatedGoal.targetAmount <= 0.0) return
+        val p = _userProfile.value
+        val updatedGoals = p.goals.map { existing ->
+            if (existing.id == updatedGoal.id) {
+                val reached = existing.targetAmount > 0.0 && existing.currentAmount >= updatedGoal.targetAmount
+                existing.copy(
+                    name = updatedGoal.name.trim(),
+                    targetAmount = updatedGoal.targetAmount,
+                    targetDate = updatedGoal.targetDate.trim(),
+                    category = updatedGoal.category,
+                    envelopeType = updatedGoal.envelopeType,
+                    isCompleted = reached,
+                    completedAtMillis = if (reached) (existing.completedAtMillis ?: System.currentTimeMillis()) else null
+                )
+            } else existing
+        }
+        updateProfile(p.copy(goals = updatedGoals))
+    }
+
+    /**
+     * Tracking-only contribution or withdrawal. Does NOT alter linked bank balances or user's virtual balance.
+     */
+    fun addGoalContribution(
+        goalId: String,
+        amount: Double,
+        dateLabel: String = "",
+        note: String = "",
+        isWithdrawal: Boolean = false
+    ): Boolean {
+        if (amount <= 0.0 || amount.isNaN()) return false
+        val p = _userProfile.value
+        var modified = false
+        val resolvedDate = dateLabel.trim().ifBlank {
+            SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date())
+        }
+        val updatedGoals = p.goals.map { g ->
+            if (g.id == goalId) {
+                modified = true
+                val actualDelta = if (isWithdrawal) minOf(g.currentAmount, amount) else amount
+                if (actualDelta <= 0.0) return@map g
+                val newCurrent = if (isWithdrawal) maxOf(0.0, g.currentAmount - actualDelta) else g.currentAmount + actualDelta
+                val reached = g.targetAmount > 0.0 && newCurrent >= g.targetAmount
+                val entry = GoalContribution(
+                    goalId = g.id,
+                    amount = actualDelta,
+                    isWithdrawal = isWithdrawal,
+                    dateLabel = resolvedDate,
+                    note = note.trim()
+                )
+                g.copy(
+                    currentAmount = newCurrent,
+                    contributions = listOf(entry) + g.contributions,
+                    isCompleted = reached,
+                    completedAtMillis = if (reached) (g.completedAtMillis ?: System.currentTimeMillis()) else null
+                )
+            } else g
+        }
+        if (modified) {
+            updateProfile(p.copy(goals = updatedGoals))
+        }
+        return modified
+    }
+
+    fun undoGoalContribution(goalId: String, contributionId: String): Boolean {
+        val p = _userProfile.value
+        var modified = false
+        val updatedGoals = p.goals.map { g ->
+            if (g.id == goalId) {
+                val target = g.contributions.find { it.id == contributionId } ?: return@map g
+                modified = true
+                val newCurrent = if (target.isWithdrawal) {
+                    g.currentAmount + target.amount
+                } else {
+                    maxOf(0.0, g.currentAmount - target.amount)
+                }
+                val reached = g.targetAmount > 0.0 && newCurrent >= g.targetAmount
+                g.copy(
+                    currentAmount = newCurrent,
+                    contributions = g.contributions.filterNot { it.id == contributionId },
+                    isCompleted = reached,
+                    completedAtMillis = if (reached) g.completedAtMillis else null
+                )
+            } else g
+        }
+        if (modified) {
+            updateProfile(p.copy(goals = updatedGoals))
+        }
+        return modified
+    }
+
+    fun markGoalCelebrationShown(goalId: String) {
+        val p = _userProfile.value
+        val updatedGoals = p.goals.map { g ->
+            if (g.id == goalId && !g.hasShownCelebration) g.copy(hasShownCelebration = true) else g
+        }
+        updateProfile(p.copy(goals = updatedGoals))
     }
 
     fun updateGoalSavedAmount(goalId: String, newSavedAmount: Double) {
         val p = _userProfile.value
+        val safeAmt = maxOf(0.0, newSavedAmount)
         val updatedGoals = p.goals.map {
-            if (it.id == goalId) it.copy(currentAmount = maxOf(0.0, newSavedAmount)) else it
+            if (it.id == goalId) {
+                val reached = it.targetAmount > 0.0 && safeAmt >= it.targetAmount
+                it.copy(
+                    currentAmount = safeAmt,
+                    isCompleted = reached,
+                    completedAtMillis = if (reached) (it.completedAtMillis ?: System.currentTimeMillis()) else null
+                )
+            } else it
         }
         updateProfile(p.copy(goals = updatedGoals))
     }
 
     fun deleteGoalItem(goalId: String) {
         val p = _userProfile.value
-        updateProfile(p.copy(goals = p.goals.filterNot { it.id == goalId }))
+        updateProfile(
+            p.copy(
+                goals = p.goals.filterNot { it.id == goalId },
+                goalSplitAllocations = p.goalSplitAllocations.filterNot { it.goalId == goalId }
+            )
+        )
+    }
+
+    fun updateGoalSplitAllocations(allocations: List<GoalSplitAllocation>) {
+        val p = _userProfile.value
+        val validGoalIds = p.goals.filter { !it.isCompleted }.map { it.id }.toSet()
+        val sanitized = allocations
+            .filter { it.goalId in validGoalIds && it.percentageOfSavings > 0 }
+        val totalPct = sanitized.sumOf { it.percentageOfSavings }
+        val bounded = if (totalPct <= 100) sanitized else {
+            var remaining = 100
+            sanitized.mapNotNull { item ->
+                val cap = minOf(item.percentageOfSavings, remaining)
+                remaining -= cap
+                if (cap > 0) item.copy(percentageOfSavings = cap) else null
+            }
+        }
+        updateProfile(p.copy(goalSplitAllocations = bounded))
     }
 
     // === ASSETS & NET WORTH SNAPSHOTS ===

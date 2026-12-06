@@ -609,19 +609,30 @@ object FinancialCalculator {
         )
     }
 
-    // === CHANGE 5: GOAL PLANNER ===
+    // === CHANGE 5: GOAL PLANNER & FUTURE GOALS ===
+
+    fun validateGoalInput(name: String, targetAmount: Double?): String? {
+        if (name.trim().isEmpty()) return "Please enter a goal name."
+        if (targetAmount == null || targetAmount.isNaN() || targetAmount <= 0.0) {
+            return "Target amount must be greater than 0."
+        }
+        return null
+    }
 
     fun parseMonthsUntilDeadline(
         targetDate: String,
         nowMillis: Long = System.currentTimeMillis()
     ): Int {
         val trimmed = targetDate.trim()
+        if (trimmed.isBlank()) return 0
         val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
         val currentYear = nowCal.get(Calendar.YEAR)
         val currentMonth = nowCal.get(Calendar.MONTH) // 0..11
 
         val formats = listOf(
+            SimpleDateFormat("yyyy-MM-dd", Locale.US),
             SimpleDateFormat("yyyy-MM", Locale.US),
+            SimpleDateFormat("MMM dd, yyyy", Locale.US),
             SimpleDateFormat("MMM yyyy", Locale.US),
             SimpleDateFormat("MMMM yyyy", Locale.US),
             SimpleDateFormat("MM/yyyy", Locale.US),
@@ -652,27 +663,39 @@ object FinancialCalculator {
         val safeTarget = max(0.0, goal.targetAmount)
         val safeCurrent = max(0.0, goal.currentAmount)
         val remaining = max(0.0, safeTarget - safeCurrent)
-        val months = parseMonthsUntilDeadline(goal.targetDate, nowMillis)
-        val monthlyNeeded = if (remaining <= 0.0) 0.0 else remaining / months
+        val hasTargetDate = goal.targetDate.isNotBlank()
+        val months = if (hasTargetDate) parseMonthsUntilDeadline(goal.targetDate, nowMillis) else 0
+        val monthlyNeeded = if (!hasTargetDate || remaining <= 0.0 || months <= 0) 0.0 else remaining / months
         val progress = if (safeTarget > 0.0) (safeCurrent / safeTarget).coerceIn(0.0, 1.0).toFloat() else 1f
+        val percentageComplete = when {
+            safeTarget <= 0.0 -> 0
+            safeCurrent >= safeTarget -> 100
+            else -> ((safeCurrent / safeTarget) * 100.0).toInt().coerceIn(0, 99)
+        }
+        val reachedMilestones = listOf(25, 50, 75).filter { percentageComplete >= it }
+        val highestMilestone = reachedMilestones.maxOrNull() ?: 0
+        val completed = goal.isCompleted || (safeTarget > 0.0 && safeCurrent >= safeTarget)
 
         val perGoalCapacity = if (monthlySurplus > 0.0) monthlySurplus / max(1, activeGoalsCount) else 0.0
         val isOnTrack = when {
-            remaining <= 0.0 -> true
+            completed || remaining <= 0.0 -> true
+            !hasTargetDate -> monthlySurplus > 0.0
             monthlySurplus <= 0.0 -> false
             monthlyNeeded <= perGoalCapacity -> true
             else -> false
         }
 
         val statusLabel = when {
-            remaining <= 0.0 -> "Goal Reached"
+            completed || remaining <= 0.0 -> "Goal Reached"
+            !hasTargetDate -> "Active"
             isOnTrack -> "On track"
             monthlySurplus > 0.0 && monthlyNeeded <= monthlySurplus -> "Tight pace"
             else -> "Behind pace"
         }
 
         val statusReason = when {
-            remaining <= 0.0 -> "You have saved the full target amount."
+            completed || remaining <= 0.0 -> "You have saved the full target amount."
+            !hasTargetDate -> "Saving at your own pace. Add a target date anytime to see monthly targets."
             isOnTrack -> "Your monthly savings space covers the needed pace."
             monthlySurplus > 0.0 -> "Needs more than your equal goal share of monthly surplus — extend deadline or trim expenses."
             else -> "No monthly surplus yet; trim costs or raise income first."
@@ -686,7 +709,12 @@ object FinancialCalculator {
             progressFraction = progress,
             isOnTrack = isOnTrack,
             statusLabel = statusLabel,
-            statusReason = statusReason
+            statusReason = statusReason,
+            percentageComplete = percentageComplete,
+            hasTargetDate = hasTargetDate,
+            highestMilestonePercent = highestMilestone,
+            reachedMilestones = reachedMilestones,
+            isCompleted = completed
         )
     }
 
@@ -696,7 +724,8 @@ object FinancialCalculator {
     ): List<GoalPlanAnalysis> {
         val typicalSpending = calculateTypicalMonthlySpending(profile)
         val surplus = profile.monthlyIncome - typicalSpending
-        val count = max(1, profile.goals.size)
+        val activeGoals = profile.goals.filter { !it.isCompleted }
+        val count = max(1, activeGoals.size)
         return profile.goals.map { goal ->
             analyzeGoal(
                 goal = goal,
@@ -704,6 +733,40 @@ object FinancialCalculator {
                 activeGoalsCount = count,
                 nowMillis = nowMillis
             )
+        }
+    }
+
+    /**
+     * Plain-arithmetic allocation from the Income Split savings portion into assigned Future Goals.
+     * Leaves existing envelope split amounts untouched when no goal is assigned.
+     */
+    fun computeGoalSplitAllocations(
+        incomeAmount: Double,
+        effectiveRules: List<SplitEnvelopeRule>,
+        goalSplitAllocations: List<GoalSplitAllocation>,
+        goals: List<GoalItem>
+    ): List<Pair<GoalItem, Double>> {
+        if (incomeAmount <= 0.0 || goalSplitAllocations.isEmpty()) return emptyList()
+        val savingsRulePercent = effectiveRules
+            .filter { it.envelopeType == EnvelopeType.SAVINGS }
+            .sumOf { it.percentage }
+            .coerceIn(0, 100)
+        if (savingsRulePercent <= 0) return emptyList()
+
+        val savingsAmount = (incomeAmount * savingsRulePercent) / 100.0
+        if (savingsAmount <= 0.0) return emptyList()
+
+        val goalMap = goals.associateBy { it.id }
+        val activeAllocations = goalSplitAllocations.filter { alloc ->
+            alloc.percentageOfSavings > 0 && goalMap[alloc.goalId]?.isCompleted == false
+        }
+        val totalPct = activeAllocations.sumOf { it.percentageOfSavings }
+        if (totalPct <= 0 || totalPct > 100) return emptyList()
+
+        return activeAllocations.mapNotNull { alloc ->
+            val goal = goalMap[alloc.goalId] ?: return@mapNotNull null
+            val amountForGoal = (savingsAmount * alloc.percentageOfSavings) / 100.0
+            if (amountForGoal > 0.0) goal to amountForGoal else null
         }
     }
 

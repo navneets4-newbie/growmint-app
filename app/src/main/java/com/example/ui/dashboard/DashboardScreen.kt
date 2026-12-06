@@ -1104,8 +1104,8 @@ fun DashboardScreen(
 
             item {
                 FeatureNavCard(
-                    title = "Goal Planner",
-                    subtitle = "House, Car, Trip, Retirement or Custom • Monthly savings needed & pace",
+                    title = "Future Goals",
+                    subtitle = "Trip, House, Car, Emergency Fund, Education or Custom • Track milestones",
                     icon = Icons.Default.Flag,
                     actionText = "Goals",
                     badge = if (profile.goals.isNotEmpty()) "${profile.goals.size}" else null,

@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.AiCoachManager
 import com.example.data.FinancialCalculator
@@ -66,6 +67,7 @@ import kotlinx.coroutines.withContext
 enum class AppScreen(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
     DASHBOARD("Home", Icons.Default.Dashboard),
     SPLIT("Auto-Split", Icons.AutoMirrored.Filled.CallSplit),
+    GOALS("Goals", Icons.Default.Flag),
     COACH("Coach", Icons.Default.Psychology),
     SANDBOX("Practice", Icons.Default.CandlestickChart),
     SETTINGS("Settings", Icons.Default.Settings)
@@ -508,6 +510,16 @@ class MainActivity : ComponentActivity() {
                                         profile = profile,
                                         onAddGoal = { goal -> repository.addGoalItem(goal) },
                                         onUpdateGoalSaved = { id, amt -> repository.updateGoalSavedAmount(id, amt) },
+                                        onEditGoal = { goal -> repository.editGoalItem(goal) },
+                                        onAddContribution = { goalId, amount, dateLabel, note, isWithdrawal ->
+                                            repository.addGoalContribution(goalId, amount, dateLabel, note, isWithdrawal)
+                                        },
+                                        onUndoContribution = { goalId, contribId ->
+                                            repository.undoGoalContribution(goalId, contribId)
+                                        },
+                                        onMarkCelebrationShown = { goalId ->
+                                            repository.markGoalCelebrationShown(goalId)
+                                        },
                                         onDeleteGoal = { id -> repository.deleteGoalItem(id) },
                                         onBack = { activeToolScreen = null }
                                     )
@@ -606,6 +618,9 @@ class MainActivity : ComponentActivity() {
                                                     label = {
                                                         Text(
                                                             text = screen.label,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                            fontSize = 10.sp,
                                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                                         )
                                                     },
@@ -715,6 +730,9 @@ class MainActivity : ComponentActivity() {
                                                 onSaveRules = { newRules ->
                                                     repository.updateProfile(profile.copy(splitRules = newRules))
                                                 },
+                                                onSaveGoalSplitAllocations = { allocs ->
+                                                    repository.updateGoalSplitAllocations(allocs)
+                                                },
                                                 onExecuteSplit = { amount, desc ->
                                                     repository.executeIncomeSplit(amount, desc)
                                                     prefilledSplitIncome = null
@@ -727,6 +745,26 @@ class MainActivity : ComponentActivity() {
                                                 },
                                                 prefilledIncomeAmount = prefilledSplitIncome?.first,
                                                 prefilledIncomeSource = prefilledSplitIncome?.second,
+                                                modifier = Modifier.padding(innerPadding)
+                                            )
+                                        }
+                                        AppScreen.GOALS -> {
+                                            GoalPlannerScreen(
+                                                profile = profile,
+                                                onAddGoal = { goal -> repository.addGoalItem(goal) },
+                                                onUpdateGoalSaved = { id, amt -> repository.updateGoalSavedAmount(id, amt) },
+                                                onEditGoal = { goal -> repository.editGoalItem(goal) },
+                                                onAddContribution = { goalId, amount, dateLabel, note, isWithdrawal ->
+                                                    repository.addGoalContribution(goalId, amount, dateLabel, note, isWithdrawal)
+                                                },
+                                                onUndoContribution = { goalId, contribId ->
+                                                    repository.undoGoalContribution(goalId, contribId)
+                                                },
+                                                onMarkCelebrationShown = { goalId ->
+                                                    repository.markGoalCelebrationShown(goalId)
+                                                },
+                                                onDeleteGoal = { id -> repository.deleteGoalItem(id) },
+                                                showBackButton = false,
                                                 modifier = Modifier.padding(innerPadding)
                                             )
                                         }

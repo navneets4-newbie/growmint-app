@@ -41,6 +41,7 @@ fun SmartSplitScreen(
     presets: List<SplitPreset>,
     bufferStatus: BufferGateStatus = FinancialCalculator.calculateBufferGateStatus(profile, envelopes),
     onSaveRules: (List<SplitEnvelopeRule>) -> Unit,
+    onSaveGoalSplitAllocations: (List<GoalSplitAllocation>) -> Unit = {},
     onExecuteSplit: (Double, String) -> Unit,
     onUndoLastTransfer: () -> Boolean,
     onReleaseSalary: ((Double) -> Boolean)? = null,
@@ -95,6 +96,27 @@ fun SmartSplitScreen(
 
     val totalPercentage = rulesState.sumOf { it.percentage }
     val isValid100Percent = totalPercentage == 100
+
+    val activeGoals = remember(profile.goals) { profile.goals.filter { !it.isCompleted } }
+    var goalAllocationsState by remember(profile.goalSplitAllocations, activeGoals) {
+        val activeIds = activeGoals.map { it.id }.toSet()
+        mutableStateOf(
+            profile.goalSplitAllocations.filter { it.goalId in activeIds && it.percentageOfSavings > 0 }
+        )
+    }
+    val totalGoalAllocPct = goalAllocationsState.sumOf { it.percentageOfSavings }
+    val isValidGoalAllocation = totalGoalAllocPct <= 100
+    val effectiveRulesForPreview = remember(rulesState, bufferStatus.isInvestingUnlocked, profile.isUnder18) {
+        if (!bufferStatus.isInvestingUnlocked) {
+            rulesState.map { r ->
+                if (r.envelopeType == EnvelopeType.INVESTMENTS) {
+                    r.copy(envelopeType = if (profile.isUnder18) EnvelopeType.SAVINGS else EnvelopeType.EMERGENCY_FUND)
+                } else r
+            }
+        } else {
+            rulesState
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -414,6 +436,190 @@ fun SmartSplitScreen(
                 }
             }
 
+            // Optional Future Goals Savings Assignment
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("goal_split_assignment_card"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Assign Savings Share to Future Goals (Optional)",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = "Track part of your Savings envelope toward specific goals",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (activeGoals.isNotEmpty()) {
+                                Surface(
+                                    color = if (isValidGoalAllocation) FinanceGreen.copy(alpha = 0.16f) else FinanceRed.copy(alpha = 0.18f),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text(
+                                        text = "$totalGoalAllocPct% assigned",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (isValidGoalAllocation) FinanceGreen else FinanceRed,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        if (activeGoals.isEmpty()) {
+                            Text(
+                                text = "No active Future Goals yet. Create a goal in the Goals tab to optionally route a % of your Savings split toward it.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            if (!isValidGoalAllocation) {
+                                Text(
+                                    text = "Total assigned percentage ($totalGoalAllocPct%) exceeds 100%. Reduce one or more goals to save.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FinanceRed,
+                                    modifier = Modifier.padding(bottom = 8.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = "Remaining ${100 - totalGoalAllocPct}% of Savings stays unassigned in your general Savings envelope.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(bottom = 8.dp)
+                                )
+                            }
+
+                            activeGoals.forEach { goal ->
+                                val currentPct = goalAllocationsState.find { it.goalId == goal.id }?.percentageOfSavings ?: 0
+                                val remainingGoalAmt = maxOf(0.0, goal.targetAmount - goal.currentAmount)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = com.example.ui.tools.goalCategoryIcon(goal.category),
+                                                contentDescription = null,
+                                                tint = MintPrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Column {
+                                                Text(
+                                                    text = goal.name,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                                )
+                                                Text(
+                                                    text = "Remaining: ${CurrenciesAndCountries.format(remainingGoalAmt, profile.currencyCode)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            TextButton(
+                                                onClick = {
+                                                    val nextPct = maxOf(0, currentPct - 10)
+                                                    val others = goalAllocationsState.filterNot { it.goalId == goal.id }
+                                                    goalAllocationsState = if (nextPct > 0) {
+                                                        others + GoalSplitAllocation(goal.id, nextPct)
+                                                    } else others
+                                                },
+                                                enabled = currentPct > 0,
+                                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            ) {
+                                                Text("-10%")
+                                            }
+                                            Text(
+                                                text = "$currentPct%",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = if (currentPct > 0) MintPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    val otherSum = goalAllocationsState.filterNot { it.goalId == goal.id }.sumOf { it.percentageOfSavings }
+                                                    val maxAllowed = maxOf(0, 100 - otherSum)
+                                                    val nextPct = minOf(maxAllowed, currentPct + 10)
+                                                    val others = goalAllocationsState.filterNot { it.goalId == goal.id }
+                                                    goalAllocationsState = if (nextPct > 0) {
+                                                        others + GoalSplitAllocation(goal.id, nextPct)
+                                                    } else others
+                                                },
+                                                enabled = totalGoalAllocPct < 100,
+                                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            ) {
+                                                Text("+10%")
+                                            }
+                                        }
+                                    }
+                                    Slider(
+                                        value = currentPct.toFloat(),
+                                        onValueChange = { newVal ->
+                                            val requested = newVal.toInt().coerceIn(0, 100)
+                                            val others = goalAllocationsState.filterNot { it.goalId == goal.id }
+                                            goalAllocationsState = if (requested > 0) {
+                                                others + GoalSplitAllocation(goal.id, requested)
+                                            } else others
+                                        },
+                                        valueRange = 0f..100f,
+                                        steps = 19,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = MintPrimary,
+                                            activeTrackColor = MintPrimary
+                                        )
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Button(
+                                onClick = {
+                                    val cleaned = goalAllocationsState.filter { it.percentageOfSavings > 0 }
+                                    onSaveGoalSplitAllocations(cleaned)
+                                    snackbarMessage = if (cleaned.isEmpty()) {
+                                        "Cleared goal split assignments (standard Savings split kept)."
+                                    } else {
+                                        "Saved goal split assignments ($totalGoalAllocPct% of Savings)."
+                                    }
+                                },
+                                enabled = isValidGoalAllocation,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("save_goal_split_assignments_btn"),
+                                colors = ButtonDefaults.buttonColors(containerColor = MintPrimary)
+                            ) {
+                                Icon(Icons.Default.Flag, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Save Goal Assignments")
+                            }
+                        }
+                    }
+                }
+            }
+
             // Income Deposit & Live Split Preview
             item {
                 Card(
@@ -495,15 +701,60 @@ fun SmartSplitScreen(
                             }
                         }
 
+                        val previewGoalAllocs = FinancialCalculator.computeGoalSplitAllocations(
+                            incomeAmount = amt,
+                            effectiveRules = effectiveRulesForPreview,
+                            goalSplitAllocations = goalAllocationsState,
+                            goals = profile.goals
+                        )
+
+                        if (previewGoalAllocs.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Surface(
+                                color = MintPrimary.copy(alpha = 0.08f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(
+                                        text = "Future Goals Tracking (from Savings Share)",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MintPrimary
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    previewGoalAllocs.forEach { (goal, goalAmt) ->
+                                        val pct = goalAllocationsState.find { it.goalId == goal.id }?.percentageOfSavings ?: 0
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 2.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "${goal.name} ($pct% of Savings)",
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                            FormattedAmountDisplay(
+                                                amount = goalAmt,
+                                                currencyCode = profile.currencyCode,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                                color = MintPrimary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(16.dp))
 
                         Button(
                             onClick = {
-                                if (isValid100Percent && amt > 0) {
+                                if (isValid100Percent && amt > 0 && isValidGoalAllocation) {
                                     pendingSplit = amt to sourceInput
                                 }
                             },
-                            enabled = isValid100Percent && amt > 0,
+                            enabled = isValid100Percent && amt > 0 && isValidGoalAllocation,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
@@ -571,8 +822,9 @@ fun SmartSplitScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
+                                val dateSuffix = if (connectedGoal.targetDate.isNotBlank()) " (${connectedGoal.targetDate})" else ""
                                 Text(
-                                    text = "${String.format("%.0f", progress * 100)}% of ${CurrenciesAndCountries.format(connectedGoal.targetAmount, profile.currencyCode)} (${connectedGoal.targetDate})",
+                                    text = "${String.format("%.0f", progress * 100)}% of ${CurrenciesAndCountries.format(connectedGoal.targetAmount, profile.currencyCode)}$dateSuffix",
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                                 )
                             }
@@ -713,6 +965,12 @@ fun SmartSplitScreen(
     }
 
     pendingSplit?.let { (amt, src) ->
+        val splitGoalAllocs = FinancialCalculator.computeGoalSplitAllocations(
+            incomeAmount = amt,
+            effectiveRules = effectiveRulesForPreview,
+            goalSplitAllocations = goalAllocationsState,
+            goals = profile.goals
+        )
         ConfirmActionDialog(
             title = "Split Virtual Deposit?",
             summaryLines = listOf(
@@ -723,6 +981,8 @@ fun SmartSplitScreen(
                     if (profile.isUnder18) EnvelopeType.SAVINGS.displayName else "${EnvelopeType.EMERGENCY_FUND.displayName} (Buffer Gate)"
                 } else r.envelopeType.displayName
                 "$label (${r.percentage}%): ${CurrenciesAndCountries.format(valAmt, profile.currencyCode)}"
+            } + splitGoalAllocs.map { (goal, goalAmt) ->
+                "Goal Track (${goal.name}): +${CurrenciesAndCountries.format(goalAmt, profile.currencyCode)}"
             },
             confirmLabel = "Split Now",
             whyText = if (!bufferStatus.isInvestingUnlocked) "Divides income by your rules; safety gate protects your emergency buffer first." else "Divides income across your virtual envelopes by your saved percentages.",
@@ -730,6 +990,10 @@ fun SmartSplitScreen(
             ruleId = if (!bufferStatus.isInvestingUnlocked) com.example.data.RuleRegistry.RULE_BUFFER_FIRST else null,
             activityCategory = "Allocation",
             onConfirm = {
+                val cleanedAllocs = goalAllocationsState.filter { it.percentageOfSavings > 0 }
+                if (cleanedAllocs != profile.goalSplitAllocations) {
+                    onSaveGoalSplitAllocations(cleanedAllocs)
+                }
                 onExecuteSplit(amt, src)
                 snackbarMessage = "Split ${CurrenciesAndCountries.format(amt, profile.currencyCode)} into envelopes!"
                 pendingSplit = null

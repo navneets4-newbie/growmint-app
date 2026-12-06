@@ -51,14 +51,59 @@ data class DebtItem(
     val minimumPayment: Double
 )
 
+enum class GoalCategory(val label: String) {
+    TRIP("Trip"),
+    HOUSE("House"),
+    CAR("Car"),
+    EMERGENCY_FUND("Emergency Fund"),
+    EDUCATION("Education"),
+    CUSTOM("Custom");
+
+    companion object {
+        fun fromLabel(raw: String?): GoalCategory {
+            val clean = raw?.trim().orEmpty()
+            return values().firstOrNull { it.label.equals(clean, ignoreCase = true) }
+                ?: when {
+                    clean.contains("emergency", ignoreCase = true) -> EMERGENCY_FUND
+                    clean.contains("trip", ignoreCase = true) || clean.contains("travel", ignoreCase = true) -> TRIP
+                    clean.contains("house", ignoreCase = true) || clean.contains("home", ignoreCase = true) -> HOUSE
+                    clean.contains("car", ignoreCase = true) || clean.contains("vehicle", ignoreCase = true) -> CAR
+                    clean.contains("edu", ignoreCase = true) || clean.contains("school", ignoreCase = true) || clean.contains("college", ignoreCase = true) -> EDUCATION
+                    else -> CUSTOM
+                }
+        }
+    }
+}
+
+data class GoalContribution(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val goalId: String,
+    val amount: Double, // Always positive; check isWithdrawal for subtraction
+    val isWithdrawal: Boolean = false,
+    val timestamp: Long = System.currentTimeMillis(),
+    val dateLabel: String = "",
+    val note: String = "",
+    val sourceTransferId: String? = null
+)
+
+data class GoalSplitAllocation(
+    val goalId: String,
+    val percentageOfSavings: Int
+)
+
 data class GoalItem(
     val id: String = java.util.UUID.randomUUID().toString(),
     val name: String,
     val targetAmount: Double,
     val currentAmount: Double = 0.0,
-    val targetDate: String, // e.g. "Dec 2027"
+    val targetDate: String = "", // Optional, e.g. "Dec 2027" or "2027-12"
     val envelopeType: EnvelopeType = EnvelopeType.SAVINGS,
-    val category: String = "Custom" // "House", "Car", "Trip", "Retirement", "Custom"
+    val category: String = "Custom", // "Trip", "House", "Car", "Emergency Fund", "Education", "Custom"
+    val contributions: List<GoalContribution> = emptyList(),
+    val isCompleted: Boolean = false,
+    val hasShownCelebration: Boolean = false,
+    val completedAtMillis: Long? = null,
+    val createdAtMillis: Long = System.currentTimeMillis()
 )
 
 data class SplitEnvelopeRule(
@@ -148,7 +193,8 @@ data class UserProfile(
         SplitEnvelopeRule(EnvelopeType.FUN, 30),
         SplitEnvelopeRule(EnvelopeType.SAVINGS, 10),
         SplitEnvelopeRule(EnvelopeType.INVESTMENTS, 10)
-    )
+    ),
+    val goalSplitAllocations: List<GoalSplitAllocation> = emptyList()
 )
 
 data class GrowthPlanItem(
@@ -471,7 +517,12 @@ data class GoalPlanAnalysis(
     val progressFraction: Float,
     val isOnTrack: Boolean,
     val statusLabel: String,
-    val statusReason: String
+    val statusReason: String,
+    val percentageComplete: Int = (progressFraction * 100f).toInt().coerceIn(0, 100),
+    val hasTargetDate: Boolean = goal.targetDate.isNotBlank(),
+    val highestMilestonePercent: Int = 0,
+    val reachedMilestones: List<Int> = emptyList(),
+    val isCompleted: Boolean = goal.isCompleted || (goal.targetAmount > 0.0 && goal.currentAmount >= goal.targetAmount)
 )
 
 // === CHANGE 6: MONTHLY IMPROVEMENT REPORT MODELS ===

@@ -237,4 +237,72 @@ class FinancialCalculatorTest {
         assertTrue(report.whatImproved.isNotEmpty())
         assertTrue(report.whatSlipped.isNotEmpty())
     }
+
+    @Test
+    fun futureGoals_validationMilestonesOptionalDateOverTargetAndSplitAllocations() {
+        // Input validation
+        assertNotNull(FinancialCalculator.validateGoalInput("", 500.0))
+        assertNotNull(FinancialCalculator.validateGoalInput("   ", 500.0))
+        assertNotNull(FinancialCalculator.validateGoalInput("House", 0.0))
+        assertNotNull(FinancialCalculator.validateGoalInput("House", -100.0))
+        assertNull(FinancialCalculator.validateGoalInput("House", 10000.0))
+
+        // Category mapping backwards compatibility
+        assertEquals(GoalCategory.EMERGENCY_FUND, GoalCategory.fromLabel("Emergency Reserve"))
+        assertEquals(GoalCategory.EDUCATION, GoalCategory.fromLabel("Education"))
+        assertEquals(GoalCategory.CUSTOM, GoalCategory.fromLabel("Retirement"))
+
+        // Optional target date hides monthly calculation
+        val noDateGoal = GoalItem(
+            id = "g1",
+            name = "Emergency Fund",
+            targetAmount = 1000.0,
+            currentAmount = 520.0,
+            targetDate = "",
+            category = GoalCategory.EMERGENCY_FUND.label
+        )
+        val noDateAnalysis = FinancialCalculator.analyzeGoal(noDateGoal, monthlySurplus = 300.0, activeGoalsCount = 1)
+        assertFalse(noDateAnalysis.hasTargetDate)
+        assertEquals(0.0, noDateAnalysis.monthlyAmountNeeded, 0.01)
+        assertEquals(52, noDateAnalysis.percentageComplete)
+        assertEquals(480.0, noDateAnalysis.remainingAmount, 0.01)
+        assertEquals(listOf(25, 50), noDateAnalysis.reachedMilestones)
+        assertEquals(50, noDateAnalysis.highestMilestonePercent)
+        assertFalse(noDateAnalysis.isCompleted)
+
+        // Contributions over target clamp percentage at 100% and mark completed
+        val overTargetGoal = GoalItem(
+            id = "g2",
+            name = "Car",
+            targetAmount = 1000.0,
+            currentAmount = 1250.0,
+            targetDate = "",
+            category = GoalCategory.CAR.label
+        )
+        val overAnalysis = FinancialCalculator.analyzeGoal(overTargetGoal, monthlySurplus = 300.0, activeGoalsCount = 1)
+        assertEquals(100, overAnalysis.percentageComplete)
+        assertEquals(0.0, overAnalysis.remainingAmount, 0.01)
+        assertEquals(listOf(25, 50, 75), overAnalysis.reachedMilestones)
+        assertTrue(overAnalysis.isCompleted)
+
+        // Auto-split savings allocation math
+        val rules = listOf(
+            SplitEnvelopeRule(EnvelopeType.NEEDS, 50),
+            SplitEnvelopeRule(EnvelopeType.SAVINGS, 20),
+            SplitEnvelopeRule(EnvelopeType.FUN, 20),
+            SplitEnvelopeRule(EnvelopeType.INVESTMENTS, 10)
+        )
+        val splitAlloc = FinancialCalculator.computeGoalSplitAllocations(
+            incomeAmount = 1000.0,
+            effectiveRules = rules,
+            goalSplitAllocations = listOf(
+                GoalSplitAllocation("g1", 60),
+                GoalSplitAllocation("g2", 40) // g2 is completed, so only active g1 receives its 60% share
+            ),
+            goals = listOf(noDateGoal, overTargetGoal.copy(isCompleted = true))
+        )
+        assertEquals(1, splitAlloc.size)
+        assertEquals("g1", splitAlloc[0].first.id)
+        assertEquals(120.0, splitAlloc[0].second, 0.01)
+    }
 }
